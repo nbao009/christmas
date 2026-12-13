@@ -944,3 +944,129 @@ export function generateSleighShape(): ShapeTemplate {
 
   return tpl;
 }
+
+const LOVE_PINK: RGB = [1.0, 0.32, 0.54]; // #FF528A
+const LOVE_ROSE: RGB = [1.0, 0.62, 0.76]; // #FF9EC2
+const LOVE_PEARL: RGB = [1.0, 0.94, 0.97]; // #FFF0F7
+
+/**
+ * Hidden Easter Egg: "ANH YÊU EM" 3D particle banner + floating mini hearts
+ * tracked gently above the recognized face's head.
+ */
+export function generateLoveTextShape(): ShapeTemplate {
+  const tpl = allocTemplate();
+  const rand = createRng(5201314);
+  let i = 0;
+
+  const glyphs: Array<{ x: number; y: number }> = [];
+
+  if (typeof document !== 'undefined') {
+    const canvas = document.createElement('canvas');
+    const w = 720;
+    const h = 190;
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '900 84px "Arial Black", "Segoe UI", system-ui, sans-serif';
+      ctx.fillText('ANH YÊU EM', w * 0.5, h * 0.52);
+
+      const data = ctx.getImageData(0, 0, w, h).data;
+      for (let py = 0; py < h; py += 2) {
+        for (let px = 0; px < w; px += 2) {
+          const alpha = data[(py * w + px) * 4 + 3];
+          if (alpha > 110) {
+            glyphs.push({
+              x: ((px - w * 0.5) / h) * 0.68,
+              y: -((py - h * 0.5) / h) * 0.68,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // 1. Crisp Glowing "ANH YÊU EM" Letters (~5,100 particles)
+  const textTarget = Math.min(5100, PARTICLE_COUNT - 800);
+  if (glyphs.length > 0) {
+    for (let k = 0; k < textTarget && i < PARTICLE_COUNT; k++, i++) {
+      const pt = glyphs[Math.floor(rand() * glyphs.length)];
+      const jx = (rand() - 0.5) * 0.008;
+      const jy = (rand() - 0.5) * 0.008;
+      const jz = (rand() - 0.5) * 0.065;
+      const tGrad = (pt.x + 1.25) / 2.5;
+      const cMix = rand();
+      let col: RGB;
+      if (cMix < 0.22) {
+        col = LOVE_PEARL;
+      } else if (cMix < 0.42) {
+        col = GOLD_METALLIC;
+      } else if (tGrad > 0.35 && tGrad < 0.68) {
+        col = LOVE_PINK;
+      } else {
+        col = rand() > 0.45 ? LOVE_ROSE : ORNAMENT_RED;
+      }
+      setP(
+        tpl,
+        i,
+        pt.x + jx,
+        pt.y + jy,
+        jz,
+        col,
+        0.92 + rand() * 0.24,
+        META_NORMAL
+      );
+    }
+  }
+
+  // 2. Two Flanking Glowing 3D Particle Hearts (~650 particles)
+  const heartCenters = [-1.42, 1.42];
+  for (const hcx of heartCenters) {
+    for (let k = 0; k < 325 && i < PARTICLE_COUNT; k++, i++) {
+      const a = rand() * Math.PI * 2;
+      const fill = 0.72 + rand() * 0.28;
+      const hx = 16 * Math.pow(Math.sin(a), 3);
+      const hy =
+        13 * Math.cos(a) -
+        5 * Math.cos(2 * a) -
+        2 * Math.cos(3 * a) -
+        Math.cos(4 * a);
+      const x = hcx + (hx / 18) * 0.14 * fill;
+      const y = (hy / 18) * 0.14 * fill + 0.01;
+      const z = (rand() - 0.5) * 0.08;
+      setP(
+        tpl,
+        i,
+        x,
+        y,
+        z,
+        rand() > 0.25 ? LOVE_PINK : GOLD_METALLIC,
+        1.0 + rand() * 0.22,
+        META_AURA
+      );
+    }
+  }
+
+  // 3. Remaining particles: Floating Golden & Rose Halo Stardust around banner
+  while (i < PARTICLE_COUNT) {
+    const t = rand();
+    const col = t < 0.45 ? GOLD_METALLIC : t < 0.8 ? LOVE_ROSE : LOVE_PEARL;
+    setP(
+      tpl,
+      i,
+      (rand() - 0.5) * 3.1,
+      (rand() - 0.5) * 0.62,
+      (rand() - 0.5) * 0.28,
+      col,
+      0.82 + rand() * 0.26,
+      META_AURA
+    );
+    i++;
+  }
+
+  return tpl;
+}

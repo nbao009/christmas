@@ -4,6 +4,7 @@ import {
   FilesetResolver,
   HandLandmarker,
 } from '@mediapipe/tasks-vision';
+import { TargetFaceVerifier } from './faceRecognition';
 import {
   detectPinchOnHands,
   GestureDebouncer,
@@ -14,12 +15,14 @@ import { HolidayEnvironmentPass } from './HolidayEnvironmentPass';
 import {
   generateChristmasTreeShape,
   generateGiftBoxShape,
+  generateLoveTextShape,
   generateParticleBubbleShape,
   generateRudolphShape,
   generateSantaFaceShape,
   generateSleighShape,
   generateSnowmanShape,
   META_ANTLER,
+  META_AURA,
   META_GIFT_LID,
   META_GIFT_SPARK,
   META_LEG_BL,
@@ -179,10 +182,13 @@ export class ParticleAREngine {
   private santaTpl: ShapeTemplate;
   private snowmanTpl: ShapeTemplate;
   private sleighTpl: ShapeTemplate;
+  private loveTextTpl: ShapeTemplate;
 
-  // MediaPipe tasks
+  // MediaPipe tasks + hidden target face recognizer
   private handLandmarker: HandLandmarker | null = null;
   private faceLandmarker: FaceLandmarker | null = null;
+  private faceVerifier = new TargetFaceVerifier();
+  private targetFaceMatched = false;
   private modelsReady = false;
   private cameraActive = false;
 
@@ -323,6 +329,7 @@ export class ParticleAREngine {
     this.santaTpl = generateSantaFaceShape();
     this.snowmanTpl = generateSnowmanShape();
     this.sleighTpl = generateSleighShape();
+    this.loveTextTpl = generateLoveTextShape();
 
     this.geometry = new THREE.BufferGeometry();
     this.posAttr = new THREE.BufferAttribute(this.positions, 3);
@@ -570,6 +577,7 @@ export class ParticleAREngine {
       this.handLandmarker = hand;
       this.faceLandmarker = face;
       this.modelsReady = true;
+      void this.faceVerifier.init();
     } catch (err) {
       console.error('Failed to initialize MediaPipe models:', err);
     }
@@ -592,6 +600,8 @@ export class ParticleAREngine {
     if (!active) {
       this.faceAnchor.detected = false;
       this.handAnchor.detected = false;
+      this.targetFaceMatched = false;
+      this.faceVerifier.reset();
       this.swipeField.clear();
     }
   }
@@ -616,6 +626,8 @@ export class ParticleAREngine {
   resetTracking(): void {
     this.debouncer.reset();
     this.isGrabbing = false;
+    this.targetFaceMatched = false;
+    this.faceVerifier.reset();
     this.swipeField.clear();
     this.lastVideoTime = -1;
   }
@@ -684,7 +696,13 @@ export class ParticleAREngine {
       return;
     }
 
-    this.updateFaceAnchor(faceResult.faceLandmarks?.[0], dt);
+    const primaryFace = faceResult.faceLandmarks?.[0];
+    this.updateFaceAnchor(primaryFace, dt);
+    this.targetFaceMatched = this.faceVerifier.update(
+      this.video,
+      primaryFace,
+      nowMs
+    );
     this.swipeField.update(
       handResult.landmarks,
       dt,
@@ -1171,6 +1189,8 @@ export class ParticleAREngine {
       }
     } else if (this.fsmState === 'FALLING') {
       this.animateGravityFalling(nowMs, tSec, dt);
+    } else if (this.targetFaceMatched && this.faceAnchor.detected) {
+      this.animateLoveTextFace(tSec, dt);
     } else {
       this.animateAmbientSnow(tSec, dt);
     }
@@ -1695,6 +1715,61 @@ export class ParticleAREngine {
     }
   }
 
+  private animateLoveTextFace(tSec: number, dt: number): void {
+    const posLerp = expLerpFactor(9.5, dt);
+    const colLerp = expLerpFactor(8.5, dt);
+    this.material.uniforms.uOpacity.value = THREE.MathUtils.lerp(
+      this.material.uniforms.uOpacity.value,
+      1.0,
+      colLerp
+    );
+
+    const sc = THREE.MathUtils.clamp(this.faceAnchor.scale * 0.92, 0.55, 1.35);
+    const cx = this.faceAnchor.foreheadX;
+    const cy =
+      Math.min(this.worldH * 0.36, this.faceAnchor.foreheadY + sc * 0.52) +
+      Math.sin(tSec * 2.2) * 0.025;
+    const cz = this.faceAnchor.foreheadZ + 0.1;
+
+    this.tmpEuler.set(
+      THREE.MathUtils.clamp(this.faceAnchor.pitch * 0.35, -0.18, 0.18),
+      THREE.MathUtils.clamp(this.faceAnchor.yaw * 0.35, -0.22, 0.22),
+      THREE.MathUtils.clamp(this.faceAnchor.roll * 0.55, -0.25, 0.25),
+      'YXZ'
+    );
+    this.tmpMat.makeRotationFromEuler(this.tmpEuler);
+    const m = this.tmpMat.elements;
+
+    const tplPos = this.loveTextTpl.positions;
+    const tplCol = this.loveTextTpl.colors;
+    const tplSz = this.loveTextTpl.sizes;
+    const tplMeta = this.loveTextTpl.meta;
+
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const i3 = i * 3;
+      const lx = tplPos[i3] * sc;
+      let ly = tplPos[i3 + 1] * sc;
+      const lz = tplPos[i3 + 2] * sc;
+
+      if (tplMeta[i] === META_AURA) {
+        ly += Math.sin(tSec * 2.8 + this.phases[i]) * 0.045;
+      }
+
+      const tx = cx + m[0] * lx + m[4] * ly + m[8] * lz;
+      const ty = cy + m[1] * lx + m[5] * ly + m[9] * lz;
+      const tz = cz + m[2] * lx + m[6] * ly + m[10] * lz;
+
+      this.positions[i3] += (tx - this.positions[i3]) * posLerp;
+      this.positions[i3 + 1] += (ty - this.positions[i3 + 1]) * posLerp;
+      this.positions[i3 + 2] += (tz - this.positions[i3 + 2]) * posLerp;
+
+      this.colors[i3] += (tplCol[i3] - this.colors[i3]) * colLerp;
+      this.colors[i3 + 1] += (tplCol[i3 + 1] - this.colors[i3 + 1]) * colLerp;
+      this.colors[i3 + 2] += (tplCol[i3 + 2] - this.colors[i3 + 2]) * colLerp;
+      this.sizes[i] += (tplSz[i] - this.sizes[i]) * colLerp;
+    }
+  }
+
   private animateFlyingSleigh(tSec: number, dt: number): void {
     this.sleighElapsed += dt;
     const posLerp = expLerpFactor(16.0, dt);
@@ -1876,6 +1951,7 @@ export class ParticleAREngine {
     window.removeEventListener('resize', this.handleResize);
     this.handLandmarker?.close();
     this.faceLandmarker?.close();
+    this.faceVerifier.dispose();
     this.beautyPass.dispose();
     this.envPass.dispose();
     this.snowPass.dispose();
