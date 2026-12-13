@@ -1,19 +1,17 @@
 import * as THREE from 'three';
 
 const PLUSH_SNOW_COUNT = 280;
-const HEIGHT_COLS = 128;
 const MAX_PUFFS = 220;
 
 const SNOW_VERTEX = `
   attribute float aSize;
   attribute float aAlpha;
-  uniform float uPixelRatio;
   varying float vAlpha;
 
   void main() {
     vAlpha = aAlpha;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    gl_PointSize = aSize * uPixelRatio;
+    gl_PointSize = aSize;
   }
 `;
 
@@ -264,11 +262,13 @@ export class SnowAccumulationPass {
 
   private readonly stripScene: THREE.Scene;
   private readonly stripCam: THREE.OrthographicCamera;
+  private readonly stripMat: THREE.MeshBasicMaterial;
   private readonly stripMesh: THREE.Mesh;
   private readonly stripCanvas: HTMLCanvasElement;
-  private readonly stripTex: THREE.CanvasTexture;
+  private stripTex: THREE.CanvasTexture;
 
   private readonly flakePos = new Float32Array(PLUSH_SNOW_COUNT * 3);
+  private readonly flakeBaseSizes = new Float32Array(PLUSH_SNOW_COUNT);
   private readonly flakeSizes = new Float32Array(PLUSH_SNOW_COUNT);
   private readonly flakeAlphas = new Float32Array(PLUSH_SNOW_COUNT);
   private readonly flakeSpeeds = new Float32Array(PLUSH_SNOW_COUNT);
@@ -276,9 +276,10 @@ export class SnowAccumulationPass {
   private readonly flakeSways = new Float32Array(PLUSH_SNOW_COUNT);
 
   private readonly posAttr: THREE.BufferAttribute;
+  private readonly sizeAttr: THREE.BufferAttribute;
 
-  private readonly snowCols = new Float32Array(HEIGHT_COLS);
-  private readonly snowColsNext = new Float32Array(HEIGHT_COLS);
+  private snowHeights: Float32Array;
+  private snowHeightsNext: Float32Array;
   private roofSnow = 0.14;
 
   private readonly puffs: SnowPuff[] = Array.from({ length: MAX_PUFFS }, () => ({
@@ -293,30 +294,32 @@ export class SnowAccumulationPass {
   }));
   private puffCursor = 0;
 
-  private viewW: number;
-  private viewH: number;
+  private canvasW: number;
+  private canvasH: number;
   private dpr: number;
-  private stripLogicalW = 1100;
   private stripH = 215;
   private lastSwipeEmitMs = 0;
 
-  constructor(viewW: number, viewH: number, dpr: number) {
-    this.viewW = Math.max(1, viewW);
-    this.viewH = Math.max(1, viewH);
-    this.dpr = dpr;
+  constructor(canvasW: number, canvasH: number, dpr: number) {
+    this.canvasW = Math.max(2, Math.round(Number.isFinite(canvasW) ? canvasW : 1280));
+    this.canvasH = Math.max(2, Math.round(Number.isFinite(canvasH) ? canvasH : 720));
+    this.dpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
 
     this.snowScene = new THREE.Scene();
-    this.snowCam = new THREE.OrthographicCamera(0, this.viewW, this.viewH, 0, -1, 1);
+    // Top-down physical pixel coordinates: y=0 at top, y=canvasH at bottom
+    this.snowCam = new THREE.OrthographicCamera(0, this.canvasW, 0, this.canvasH, -1, 1);
 
     for (let i = 0; i < PLUSH_SNOW_COUNT; i++) {
-      this.flakePos[i * 3] = Math.random() * this.viewW;
-      this.flakePos[i * 3 + 1] = Math.random() * this.viewH;
+      this.flakePos[i * 3] = Math.random() * this.canvasW;
+      this.flakePos[i * 3 + 1] = Math.random() * this.canvasH;
       this.flakePos[i * 3 + 2] = 0;
 
-      // Depth-varied 7px - 14px plush flakes (larger foreground flakes fall slightly faster)
+      // Depth-varied 7px - 14px base flakes scaled by dpr (physical pixels)
       const depth = Math.random();
-      this.flakeSizes[i] = 7.0 + depth * 7.0;
-      this.flakeAlphas[i] = 0.42 + depth * 0.4;
+      const baseSz = 7.0 + depth * 7.0;
+      this.flakeBaseSizes[i] = baseSz;
+      this.flakeSizes[i] = baseSz * this.dpr;
+      this.flakeAlphas[i] = 0.46 + depth * 0.42;
       this.flakeSpeeds[i] = 48 + depth * 58;
       this.flakePhases[i] = Math.random() * Math.PI * 2;
       this.flakeSways[i] = 16 + Math.random() * 22;
@@ -325,8 +328,10 @@ export class SnowAccumulationPass {
     this.snowGeo = new THREE.BufferGeometry();
     this.posAttr = new THREE.BufferAttribute(this.flakePos, 3);
     this.posAttr.setUsage(THREE.DynamicDrawUsage);
+    this.sizeAttr = new THREE.BufferAttribute(this.flakeSizes, 1);
+    this.sizeAttr.setUsage(THREE.DynamicDrawUsage);
     this.snowGeo.setAttribute('position', this.posAttr);
-    this.snowGeo.setAttribute('aSize', new THREE.BufferAttribute(this.flakeSizes, 1));
+    this.snowGeo.setAttribute('aSize', this.sizeAttr);
     this.snowGeo.setAttribute('aAlpha', new THREE.BufferAttribute(this.flakeAlphas, 1));
 
     this.snowMat = new THREE.ShaderMaterial({
@@ -336,87 +341,177 @@ export class SnowAccumulationPass {
       depthTest: false,
       depthWrite: false,
       blending: THREE.NormalBlending,
-      uniforms: {
-        uPixelRatio: { value: this.dpr },
-      },
     });
     this.snowPoints = new THREE.Points(this.snowGeo, this.snowMat);
     this.snowPoints.frustumCulled = false;
     this.snowScene.add(this.snowPoints);
 
     this.stripCanvas = document.createElement('canvas');
-    this.stripTex = new THREE.CanvasTexture(this.stripCanvas);
-    this.stripTex.minFilter = THREE.LinearFilter;
-    this.stripTex.magFilter = THREE.LinearFilter;
-    this.stripTex.generateMipmaps = false;
-    this.stripTex.colorSpace = THREE.SRGBColorSpace;
+    this.stripH = this.computeStripHeight(this.canvasH, this.dpr);
+    this.stripCanvas.width = this.canvasW;
+    this.stripCanvas.height = this.stripH;
 
+    this.stripTex = this.createStripTexture();
     this.stripScene = new THREE.Scene();
     this.stripCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
-    const stripMat = new THREE.MeshBasicMaterial({
+    this.stripMat = new THREE.MeshBasicMaterial({
       map: this.stripTex,
       transparent: true,
       depthTest: false,
       depthWrite: false,
     });
-    this.stripMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 1), stripMat);
+    this.stripMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 1), this.stripMat);
     this.stripMesh.frustumCulled = false;
     this.stripScene.add(this.stripMesh);
 
-    for (let c = 0; c < HEIGHT_COLS; c++) {
-      const t = c / (HEIGHT_COLS - 1);
-      this.snowCols[c] = Math.sin(t * Math.PI * 3) * 3.0 + 12;
-    }
+    this.snowHeights = new Float32Array(this.canvasW);
+    this.snowHeightsNext = new Float32Array(this.canvasW);
+    this.seedInitialHeights(this.canvasW, this.canvasH, this.dpr);
 
-    this.resize(this.viewW, this.viewH, this.dpr);
+    this.updateStripPlacement();
   }
 
-  resize(viewW: number, viewH: number, dpr: number): void {
-    this.viewW = Math.max(1, viewW);
-    this.viewH = Math.max(1, viewH);
-    this.dpr = dpr;
+  private createStripTexture(): THREE.CanvasTexture {
+    const tex = new THREE.CanvasTexture(this.stripCanvas);
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
 
-    this.snowCam.right = this.viewW;
-    this.snowCam.top = this.viewH;
-    this.snowCam.updateProjectionMatrix();
-    this.snowMat.uniforms.uPixelRatio.value = this.dpr;
+  private computeStripHeight(canvasH: number, dpr: number): number {
+    const target = Math.min(Math.max(185 * dpr, canvasH * 0.28), canvasH * 0.34);
+    return Math.max(2, Math.round(target));
+  }
 
-    this.stripH = Math.round(Math.min(245, Math.max(185, this.viewH * 0.30)));
-    this.stripLogicalW = Math.max(1, Math.round(this.viewW));
-    this.stripCanvas.width = Math.round(this.stripLogicalW * this.dpr);
-    this.stripCanvas.height = Math.round(this.stripH * this.dpr);
-    this.stripTex.needsUpdate = true;
+  private maxHeightAtNorm(t: number, canvasH = this.canvasH): number {
+    // Proportional maximum cap: ~9.5% of canvas.height at center, ~12% at outer corners
+    const centerDist = Math.abs(t - 0.5) * 2;
+    return canvasH * (0.095 + centerDist * centerDist * 0.025);
+  }
 
-    const ratio = this.stripH / this.viewH;
+  private seedInitialHeights(canvasW: number, canvasH: number, dpr: number): void {
+    const denom = Math.max(1, canvasW - 1);
+    for (let c = 0; c < canvasW; c++) {
+      const t = c / denom;
+      const cap = this.maxHeightAtNorm(t, canvasH);
+      const val = (Math.sin(t * Math.PI * 3) * 3.0 + 12.0) * dpr;
+      this.snowHeights[c] = Math.max(4 * dpr, Math.min(cap, val));
+    }
+  }
+
+  private updateStripPlacement(): void {
+    const ratio = this.stripH / Math.max(1, this.canvasH);
     this.stripMesh.scale.set(1, 2 * ratio, 1);
     this.stripMesh.position.set(0, -1 + ratio, 0);
   }
 
+  resize(canvasW: number, canvasH: number, dpr: number): void {
+    const newW = Math.max(2, Math.round(Number.isFinite(canvasW) ? canvasW : this.canvasW));
+    const newH = Math.max(2, Math.round(Number.isFinite(canvasH) ? canvasH : this.canvasH));
+    const newDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+
+    const prevW = this.canvasW;
+    const prevH = this.canvasH;
+    const newStripH = this.computeStripHeight(newH, newDpr);
+
+    // Resize & linearly interpolate snowbank heightmap to match exact canvas.width
+    if (newW !== this.snowHeights.length || newH !== prevH) {
+      const oldArr = this.snowHeights;
+      const oldLen = oldArr.length;
+      const hScale = prevH > 0 ? newH / prevH : 1;
+
+      if (oldLen > 0) {
+        const nextArr = new Float32Array(newW);
+        const oldDenom = Math.max(1, oldLen - 1);
+        const newDenom = Math.max(1, newW - 1);
+        for (let x = 0; x < newW; x++) {
+          const t = x / newDenom;
+          const srcIdx = t * oldDenom;
+          const i0 = Math.min(oldLen - 1, Math.floor(srcIdx));
+          const i1 = Math.min(oldLen - 1, i0 + 1);
+          const f = srcIdx - i0;
+          const sampled = oldArr[i0] * (1 - f) + oldArr[i1] * f;
+          const scaled = (Number.isFinite(sampled) ? sampled : 12 * newDpr) * hScale;
+          const cap = this.maxHeightAtNorm(t, newH);
+          nextArr[x] = Math.max(4 * newDpr, Math.min(cap, scaled));
+        }
+        this.snowHeights = nextArr;
+        this.snowHeightsNext = new Float32Array(newW);
+      } else {
+        this.snowHeights = new Float32Array(newW);
+        this.snowHeightsNext = new Float32Array(newW);
+        this.seedInitialHeights(newW, newH, newDpr);
+      }
+    }
+
+    // Rescale snowflake positions proportionally & scale flake radii by dpr
+    const scaleX = prevW > 0 ? newW / prevW : 1;
+    const scaleY = prevH > 0 ? newH / prevH : 1;
+    for (let i = 0; i < PLUSH_SNOW_COUNT; i++) {
+      const i3 = i * 3;
+      const nx = this.flakePos[i3] * scaleX;
+      const ny = this.flakePos[i3 + 1] * scaleY;
+      this.flakePos[i3] = Number.isFinite(nx)
+        ? Math.max(0, Math.min(newW, nx))
+        : Math.random() * newW;
+      this.flakePos[i3 + 1] = Number.isFinite(ny)
+        ? Math.max(-48 * newDpr, Math.min(newH, ny))
+        : Math.random() * newH;
+      this.flakeSizes[i] = this.flakeBaseSizes[i] * newDpr;
+    }
+    this.posAttr.needsUpdate = true;
+    this.sizeAttr.needsUpdate = true;
+
+    this.canvasW = newW;
+    this.canvasH = newH;
+    this.dpr = newDpr;
+    this.stripH = newStripH;
+
+    this.snowCam.right = this.canvasW;
+    this.snowCam.top = 0;
+    this.snowCam.bottom = this.canvasH;
+    this.snowCam.updateProjectionMatrix();
+
+    if (this.stripCanvas.width !== this.canvasW || this.stripCanvas.height !== this.stripH) {
+      this.stripCanvas.width = this.canvasW;
+      this.stripCanvas.height = this.stripH;
+      // Recreate CanvasTexture cleanly after dimension change so WebGL reallocates full resolution
+      this.stripTex.dispose();
+      this.stripTex = this.createStripTexture();
+      this.stripMat.map = this.stripTex;
+      this.stripMat.needsUpdate = true;
+    }
+
+    this.updateStripPlacement();
+  }
+
   private getHeightAtPx(xPx: number): number {
-    const t = Math.max(0, Math.min(1, xPx / this.viewW));
-    const idx = t * (HEIGHT_COLS - 1);
-    const i0 = Math.floor(idx);
-    const i1 = Math.min(HEIGHT_COLS - 1, i0 + 1);
-    const f = idx - i0;
-    return this.snowCols[i0] * (1 - f) + this.snowCols[i1] * f;
+    const len = this.snowHeights.length;
+    if (len === 0) return 0;
+    const clampedX = Math.max(0, Math.min(len - 1, Number.isFinite(xPx) ? xPx : 0));
+    const i0 = Math.floor(clampedX);
+    const i1 = Math.min(len - 1, i0 + 1);
+    const f = clampedX - i0;
+    return this.snowHeights[i0] * (1 - f) + this.snowHeights[i1] * f;
   }
 
-  private maxHeightAtNorm(t: number): number {
-    // Hard maximum cap: 48px at center, 65px at outer corners
-    const centerDist = Math.abs(t - 0.5) * 2;
-    return 48 + centerDist * centerDist * (65 - 48);
-  }
-
-  private depositSnowAtPx(xPx: number, amount: number): void {
-    const t = Math.max(0, Math.min(1, xPx / this.viewW));
-    const centerCol = Math.round(t * (HEIGHT_COLS - 1));
-    for (let d = -3; d <= 3; d++) {
+  private depositSnowAtPx(xPx: number, amountPx: number): void {
+    const len = this.snowHeights.length;
+    if (len === 0) return;
+    const centerCol = Math.max(0, Math.min(len - 1, Math.round(xPx)));
+    const spread = Math.max(3, Math.round(4 * this.dpr));
+    const sigmaSq = Math.max(1, spread * spread * 0.45);
+    const denom = Math.max(1, len - 1);
+    for (let d = -spread; d <= spread; d++) {
       const col = centerCol + d;
-      if (col < 0 || col >= HEIGHT_COLS) continue;
-      const w = Math.exp(-(d * d) * 0.45);
-      const cap = this.maxHeightAtNorm(col / (HEIGHT_COLS - 1));
-      this.snowCols[col] = Math.min(cap, this.snowCols[col] + amount * w);
+      if (col < 0 || col >= len) continue;
+      const w = Math.exp(-(d * d) / sigmaSq);
+      const cap = this.maxHeightAtNorm(col / denom);
+      this.snowHeights[col] = Math.min(cap, this.snowHeights[col] + amountPx * w);
     }
   }
 
@@ -428,7 +523,7 @@ export class SnowAccumulationPass {
     p.y = yFromBottom;
     p.vx = vx;
     p.vy = vyUp;
-    p.r = 3.0 + Math.random() * 4.2;
+    p.r = (3.0 + Math.random() * 4.2) * this.dpr;
     p.life = 0;
     p.maxLife = 0.6 + Math.random() * 0.5;
   }
@@ -445,6 +540,10 @@ export class SnowAccumulationPass {
 
     const canEmit = nowMs - this.lastSwipeEmitMs > 30;
     let emitted = false;
+    const len = this.snowHeights.length;
+    const minDepth = 8 * this.dpr;
+    const scoopCols = Math.max(3, Math.round(4 * this.dpr));
+    const speedThreshold = 100 * this.dpr;
 
     for (let k = 0; k < count; k++) {
       const sx = keypointsSx[k];
@@ -454,28 +553,25 @@ export class SnowAccumulationPass {
       const spd = Math.hypot(vx, vy);
 
       const bankH = this.getHeightAtPx(sx);
-      const distFromBottom = this.viewH - sy;
+      const distFromBottom = this.canvasH - sy;
 
-      if (distFromBottom <= bankH + 38 && distFromBottom >= -14 && spd > 100) {
-        const t = Math.max(0, Math.min(1, sx / this.viewW));
-        const col = Math.round(t * (HEIGHT_COLS - 1));
-        for (let d = -3; d <= 3; d++) {
+      if (distFromBottom <= bankH + 38 * this.dpr && distFromBottom >= -14 * this.dpr && spd > speedThreshold) {
+        const col = Math.max(0, Math.min(len - 1, Math.round(sx)));
+        for (let d = -scoopCols; d <= scoopCols; d++) {
           const ci = col + d;
-          if (ci >= 0 && ci < HEIGHT_COLS) {
-            this.snowCols[ci] = Math.max(8, this.snowCols[ci] - 1.15);
+          if (ci >= 0 && ci < len) {
+            this.snowHeights[ci] = Math.max(minDepth, this.snowHeights[ci] - 1.15 * this.dpr);
           }
         }
 
         if (canEmit) {
           emitted = true;
-          const cw = this.stripLogicalW;
-          const pxCanvas = (sx / this.viewW) * cw;
           for (let p = 0; p < 4; p++) {
             this.spawnPuff(
-              pxCanvas + (Math.random() - 0.5) * 28,
-              Math.max(6, bankH * (0.55 + Math.random() * 0.45)),
-              vx * 0.38 + (Math.random() - 0.5) * 160,
-              110 + Math.random() * 165 + Math.min(130, spd * 0.18)
+              sx + (Math.random() - 0.5) * 28 * this.dpr,
+              Math.max(6 * this.dpr, bankH * (0.55 + Math.random() * 0.45)),
+              vx * 0.38 + (Math.random() - 0.5) * 160 * this.dpr,
+              (110 + Math.random() * 165) * this.dpr + Math.min(130 * this.dpr, spd * 0.18)
             );
           }
         }
@@ -488,23 +584,26 @@ export class SnowAccumulationPass {
   }
 
   update(tSec: number, dt: number): void {
+    const safeDt = Math.min(0.05, Math.max(0.001, dt));
+    const len = this.snowHeights.length;
+
     for (let i = 0; i < PLUSH_SNOW_COUNT; i++) {
       const i3 = i * 3;
       let x =
         this.flakePos[i3] +
-        Math.sin(tSec * 1.15 + this.flakePhases[i]) * this.flakeSways[i] * dt;
-      let y = this.flakePos[i3 + 1] - this.flakeSpeeds[i] * dt;
+        Math.sin(tSec * 1.15 + this.flakePhases[i]) * this.flakeSways[i] * this.dpr * safeDt;
+      let y = this.flakePos[i3 + 1] + this.flakeSpeeds[i] * this.dpr * safeDt;
 
-      if (x < 0) x += this.viewW;
-      if (x > this.viewW) x -= this.viewW;
+      if (x < 0) x += this.canvasW;
+      if (x >= this.canvasW) x -= this.canvasW;
 
       const bankH = this.getHeightAtPx(x);
-      if (y <= bankH) {
-        // Rapid accumulation (~10-15s to build thick snowbanks & snow-covered roofs)
-        this.depositSnowAtPx(x, 1.95);
+      const groundY = this.canvasH - bankH;
+      if (y >= groundY) {
+        this.depositSnowAtPx(x, 1.95 * this.dpr);
         this.roofSnow = Math.min(1.0, this.roofSnow + 0.0038);
-        y = this.viewH + Math.random() * 24;
-        x = Math.random() * this.viewW;
+        y = -Math.random() * 36 * this.dpr;
+        x = Math.random() * this.canvasW;
       }
 
       this.flakePos[i3] = x;
@@ -512,26 +611,27 @@ export class SnowAccumulationPass {
     }
     this.posAttr.needsUpdate = true;
 
-    for (let c = 0; c < HEIGHT_COLS; c++) {
-      const prev = this.snowCols[Math.max(0, c - 1)];
-      const cur = this.snowCols[c];
-      const next = this.snowCols[Math.min(HEIGHT_COLS - 1, c + 1)];
-      const cap = this.maxHeightAtNorm(c / (HEIGHT_COLS - 1));
-      this.snowColsNext[c] = Math.min(cap, cur * 0.88 + (prev + next) * 0.06);
+    const denom = Math.max(1, len - 1);
+    for (let c = 0; c < len; c++) {
+      const prev = this.snowHeights[Math.max(0, c - 1)];
+      const cur = this.snowHeights[c];
+      const next = this.snowHeights[Math.min(len - 1, c + 1)];
+      const cap = this.maxHeightAtNorm(c / denom);
+      this.snowHeightsNext[c] = Math.min(cap, cur * 0.88 + (prev + next) * 0.06);
     }
-    this.snowCols.set(this.snowColsNext);
+    this.snowHeights.set(this.snowHeightsNext);
 
     for (let i = 0; i < MAX_PUFFS; i++) {
       const p = this.puffs[i];
       if (!p.active) continue;
-      p.life += dt;
+      p.life += safeDt;
       if (p.life >= p.maxLife || p.y < 0) {
         p.active = false;
         continue;
       }
-      p.vy -= 340 * dt;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
+      p.vy -= 340 * this.dpr * safeDt;
+      p.x += p.vx * safeDt;
+      p.y += p.vy * safeDt;
     }
 
     this.drawBottomDiorama(tSec);
@@ -540,25 +640,30 @@ export class SnowAccumulationPass {
   private drawBottomDiorama(tSec: number): void {
     const ctx = this.stripCanvas.getContext('2d');
     if (!ctx) return;
-    const cw = this.stripLogicalW;
+    const cw = this.canvasW;
     const ch = this.stripH;
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    const len = this.snowHeights.length;
+    if (len === 0) return;
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.clearRect(0, 0, cw, ch);
 
-    const scale = Math.max(0.75, Math.min(1.18, cw / 1100));
+    const scale = Math.max(0.75, Math.min(1.18, (cw / this.dpr) / 1100)) * this.dpr;
+    const curveStep = Math.max(1, Math.floor(cw / 256));
+    const denom = Math.max(1, len - 1);
 
     // A. Back snow mound ridge behind cottages/gifts (strictly bounded within max cap)
     ctx.beginPath();
     ctx.moveTo(0, ch);
-    for (let c = 0; c < HEIGHT_COLS; c++) {
-      const t = c / (HEIGHT_COLS - 1);
-      const x = t * cw;
+    for (let c = 0; c < len; c += curveStep) {
+      const t = c / denom;
       const cap = this.maxHeightAtNorm(t);
-      const y = ch - Math.min(cap, this.snowCols[c] * 1.03);
-      ctx.lineTo(x, y);
+      const y = ch - Math.min(cap, this.snowHeights[c] * 1.03);
+      ctx.lineTo(c, y);
     }
+    ctx.lineTo(cw, ch - Math.min(this.maxHeightAtNorm(1), this.snowHeights[len - 1] * 1.03));
     ctx.lineTo(cw, ch);
     ctx.closePath();
     ctx.fillStyle = 'rgba(203, 232, 252, 0.45)';
@@ -568,13 +673,13 @@ export class SnowAccumulationPass {
     for (let idx = 0; idx < COTTAGES_3D.length; idx++) {
       const house = COTTAGES_3D[idx];
       const hx = house.xNorm * cw;
-      const baseBank = this.getHeightAtPx(house.xNorm * this.viewW) * 0.56;
+      const baseBank = this.getHeightAtPx(hx) * 0.56;
       const hy = ch - baseBank - 6 * scale;
       const hs = scale * house.scaleMult;
 
       // Tiny 3D layered pine tree beside cottage
       const tx = (house.xNorm + house.treeOffsetNorm) * cw;
-      const treeBank = this.getHeightAtPx(tx / cw * this.viewW) * 0.54;
+      const treeBank = this.getHeightAtPx(tx) * 0.54;
       this.drawMiniPineTree(ctx, tx, ch - treeBank - 4 * scale, hs);
 
       this.drawCottage3D(ctx, hx, hy, house, hs, tSec + idx * 1.4);
@@ -583,7 +688,7 @@ export class SnowAccumulationPass {
     // C. Clustered & Stacked 3D Gift Piles
     for (const pile of GIFT_PILES) {
       const px = pile.xNorm * cw;
-      const baseBank = this.getHeightAtPx(pile.xNorm * this.viewW) * 0.52;
+      const baseBank = this.getHeightAtPx(px) * 0.52;
       const baseY = ch - baseBank - 4 * scale;
       for (const box of pile.boxes) {
         this.drawGiftBox3D(
@@ -599,22 +704,21 @@ export class SnowAccumulationPass {
     // D. Rolling Foreground Accumulated Snowbank
     ctx.beginPath();
     ctx.moveTo(0, ch);
-    for (let c = 0; c < HEIGHT_COLS; c++) {
-      const x = (c / (HEIGHT_COLS - 1)) * cw;
-      const y = ch - this.snowCols[c];
-      if (c === 0) {
-        ctx.lineTo(x, y);
-      } else {
-        const px = ((c - 1) / (HEIGHT_COLS - 1)) * cw;
-        const py = ch - this.snowCols[c - 1];
-        ctx.quadraticCurveTo(px, py, (px + x) * 0.5, (py + y) * 0.5);
-      }
+    let prevX = 0;
+    let prevY = ch - this.snowHeights[0];
+    ctx.lineTo(prevX, prevY);
+    for (let c = curveStep; c < len; c += curveStep) {
+      const y = ch - this.snowHeights[c];
+      ctx.quadraticCurveTo(prevX, prevY, (prevX + c) * 0.5, (prevY + y) * 0.5);
+      prevX = c;
+      prevY = y;
     }
-    ctx.lineTo(cw, ch - this.snowCols[HEIGHT_COLS - 1]);
+    ctx.lineTo(cw, ch - this.snowHeights[len - 1]);
     ctx.lineTo(cw, ch);
     ctx.closePath();
 
-    const grad = ctx.createLinearGradient(0, ch - 65, 0, ch);
+    const gradTopY = Math.max(0, ch - this.maxHeightAtNorm(0) * 1.05);
+    const grad = ctx.createLinearGradient(0, gradTopY, 0, ch);
     grad.addColorStop(0.0, 'rgba(250, 253, 255, 0.97)');
     grad.addColorStop(0.45, 'rgba(224, 242, 254, 0.97)');
     grad.addColorStop(1.0, 'rgba(186, 230, 253, 0.99)');
@@ -622,25 +726,25 @@ export class SnowAccumulationPass {
     ctx.fill();
 
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = 2.2 * this.dpr;
     ctx.beginPath();
-    for (let c = 0; c < HEIGHT_COLS; c++) {
-      const x = (c / (HEIGHT_COLS - 1)) * cw;
-      const y = ch - this.snowCols[c] + 1;
-      if (c === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+    for (let c = 0; c < len; c += curveStep) {
+      const y = ch - this.snowHeights[c] + this.dpr;
+      if (c === 0) ctx.moveTo(c, y);
+      else ctx.lineTo(c, y);
     }
+    ctx.lineTo(cw, ch - this.snowHeights[len - 1] + this.dpr);
     ctx.stroke();
 
     // Subtle crest sparkles
     for (let s = 0; s < 22; s++) {
       const sx = ((s + 0.5) / 22) * cw;
-      const col = Math.min(HEIGHT_COLS - 1, Math.round((sx / cw) * (HEIGHT_COLS - 1)));
-      const sy = ch - this.snowCols[col] + 5 + (s % 4) * 5;
+      const col = Math.min(len - 1, Math.round(sx));
+      const sy = ch - this.snowHeights[col] + (5 + (s % 4) * 5) * this.dpr;
       const tw = 0.25 + 0.65 * Math.max(0, Math.sin(tSec * 2.6 + s * 1.9));
       ctx.fillStyle = `rgba(255, 255, 255, ${tw.toFixed(2)})`;
       ctx.beginPath();
-      ctx.arc(sx, sy, 1.6, 0, Math.PI * 2);
+      ctx.arc(sx, sy, 1.6 * this.dpr, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -1003,7 +1107,7 @@ export class SnowAccumulationPass {
     ctx.stroke();
 
     // 6. Dynamic 3D Snow Cap strictly capped at 6px-8px thickness
-    const snowThick = Math.min(8.0, (2.0 + this.roofSnow * 5.8) * scale);
+    const snowThick = Math.min(8.0 * this.dpr, (2.0 + this.roofSnow * 5.8) * scale);
     const snowAlpha = 0.42 + this.roofSnow * 0.56;
     if (this.roofSnow > 0.05) {
       ctx.fillStyle = `rgba(240, 249, 255, ${snowAlpha.toFixed(2)})`;
@@ -1030,7 +1134,7 @@ export class SnowAccumulationPass {
         chimX - 1.5 * scale,
         chimTopY - snowThick * 0.48,
         chimW + 3 * scale,
-        Math.min(6.0, snowThick * 0.65),
+        Math.min(6.0 * this.dpr, snowThick * 0.65),
         3 * scale
       );
       ctx.fill();
@@ -1117,7 +1221,7 @@ export class SnowAccumulationPass {
 
     // Dynamic 3D snow cushion on top face of gift box (strictly capped at 6px-7.5px)
     if (this.roofSnow > 0.08) {
-      const snowLift = Math.min(7.0, (1.5 + this.roofSnow * 5.0) * scale);
+      const snowLift = Math.min(7.0 * this.dpr, (1.5 + this.roofSnow * 5.0) * scale);
       ctx.fillStyle = `rgba(240, 249, 255, ${(0.45 + this.roofSnow * 0.52).toFixed(2)})`;
       ctx.beginPath();
       ctx.moveTo(lx, ly - h - snowLift * 0.25);

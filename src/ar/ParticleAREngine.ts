@@ -286,15 +286,21 @@ export class ParticleAREngine {
       powerPreference: 'high-performance',
     });
     this.renderer.autoClear = false;
-    this.renderer.setPixelRatio(this.dpr);
-
-    this.beautyPass = new VideoBeautyPass(video);
-    this.envPass = new HolidayEnvironmentPass(this.viewW, this.viewH);
-    this.snowPass = new SnowAccumulationPass(this.viewW, this.viewH, this.dpr);
+    this.renderer.setPixelRatio(1);
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 100);
     this.camera.position.set(0, 0, this.camZ);
+
+    this.updateViewportMetrics();
+
+    this.beautyPass = new VideoBeautyPass(video);
+    this.envPass = new HolidayEnvironmentPass(this.viewW, this.viewH);
+    this.snowPass = new SnowAccumulationPass(
+      this.canvas.width,
+      this.canvas.height,
+      this.dpr
+    );
 
     this.positions = new Float32Array(PARTICLE_COUNT * 3);
     this.colors = new Float32Array(PARTICLE_COUNT * 3);
@@ -308,7 +314,6 @@ export class ParticleAREngine {
     this.trailAges = new Float32Array(PARTICLE_COUNT);
     this.trailLifetimes = new Float32Array(PARTICLE_COUNT);
 
-    this.updateViewportMetrics();
     this.initAmbientParticles();
 
     this.bubbleTpl = generateParticleBubbleShape();
@@ -408,7 +413,7 @@ export class ParticleAREngine {
   private handleResize = (): void => {
     this.updateViewportMetrics();
     this.envPass.resize(this.viewW, this.viewH);
-    this.snowPass.resize(this.viewW, this.viewH, this.dpr);
+    this.snowPass.resize(this.canvas.width, this.canvas.height, this.dpr);
   };
 
   private updateViewportMetrics(): void {
@@ -574,7 +579,7 @@ export class ParticleAREngine {
     if (this.disposed) return;
     this.updateViewportMetrics();
     this.envPass.resize(this.viewW, this.viewH);
-    this.snowPass.resize(this.viewW, this.viewH, this.dpr);
+    this.snowPass.resize(this.canvas.width, this.canvas.height, this.dpr);
     this.beautyPass.onVideoMetadataReady(this.video, this.renderer);
   }
 
@@ -690,8 +695,8 @@ export class ParticleAREngine {
     const kpCount = this.swipeField.collectScreenKeypoints(
       this.worldW,
       this.worldH,
-      this.viewW,
-      this.viewH,
+      this.canvas.width,
+      this.canvas.height,
       this.tmpKpSx,
       this.tmpKpSy,
       this.tmpKpVx,
