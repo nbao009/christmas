@@ -16,11 +16,15 @@ const NATIVE_MP4_MIMES = [
 ] as const;
 
 const H264_WEBCODECS_PROFILES = [
-  'avc1.42001f',
+  'avc1.640033',
+  'avc1.64002a',
   'avc1.4d002a',
-  'avc1.640028',
+  'avc1.420028',
+  'avc1.42001f',
   'avc1.42E01E',
 ] as const;
+
+const RECORD_BITRATE = 8_000_000;
 
 function pickNativeMp4Mime(): string | null {
   if (typeof MediaRecorder === 'undefined') return null;
@@ -65,7 +69,7 @@ async function resolveWebCodecsConfig(
         codec: codecString,
         width,
         height,
-        bitrate: 5_500_000,
+        bitrate: RECORD_BITRATE,
         framerate: 30,
       });
       if (support.supported) {
@@ -81,7 +85,7 @@ async function resolveWebCodecsConfig(
       codec: 'vp09.00.10.08',
       width,
       height,
-      bitrate: 5_000_000,
+      bitrate: RECORD_BITRATE,
       framerate: 30,
     });
     if (vp9Support.supported) {
@@ -105,9 +109,11 @@ function startMediaRecorderSession(
   const recorder = mimeType
     ? new MediaRecorder(stream, {
         mimeType,
-        videoBitsPerSecond: 5_500_000,
+        videoBitsPerSecond: RECORD_BITRATE,
       })
-    : new MediaRecorder(stream);
+    : new MediaRecorder(stream, {
+        videoBitsPerSecond: RECORD_BITRATE,
+      });
 
   recorder.ondataavailable = (event: BlobEvent) => {
     if (event.data && event.data.size > 0) {
@@ -191,7 +197,7 @@ export async function startMp4CanvasRecording(
       codec: codecCfg.codecString,
       width: encW,
       height: encH,
-      bitrate: 5_500_000,
+      bitrate: RECORD_BITRATE,
       framerate: 30,
     });
 

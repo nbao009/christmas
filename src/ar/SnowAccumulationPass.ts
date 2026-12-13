@@ -296,6 +296,7 @@ export class SnowAccumulationPass {
   private viewW: number;
   private viewH: number;
   private dpr: number;
+  private stripLogicalW = 1100;
   private stripH = 215;
   private lastSwipeEmitMs = 0;
 
@@ -381,9 +382,9 @@ export class SnowAccumulationPass {
     this.snowMat.uniforms.uPixelRatio.value = this.dpr;
 
     this.stripH = Math.round(Math.min(245, Math.max(185, this.viewH * 0.30)));
-    const cw = Math.min(1280, Math.max(640, Math.round(this.viewW)));
-    this.stripCanvas.width = cw;
-    this.stripCanvas.height = this.stripH;
+    this.stripLogicalW = Math.min(1280, Math.max(640, Math.round(this.viewW)));
+    this.stripCanvas.width = Math.round(this.stripLogicalW * this.dpr);
+    this.stripCanvas.height = Math.round(this.stripH * this.dpr);
 
     const ratio = this.stripH / this.viewH;
     this.stripMesh.scale.set(1, 2 * ratio, 1);
@@ -465,7 +466,7 @@ export class SnowAccumulationPass {
 
         if (canEmit) {
           emitted = true;
-          const cw = this.stripCanvas.width;
+          const cw = this.stripLogicalW;
           const pxCanvas = (sx / this.viewW) * cw;
           for (let p = 0; p < 4; p++) {
             this.spawnPuff(
@@ -537,8 +538,9 @@ export class SnowAccumulationPass {
   private drawBottomDiorama(tSec: number): void {
     const ctx = this.stripCanvas.getContext('2d');
     if (!ctx) return;
-    const cw = this.stripCanvas.width;
-    const ch = this.stripCanvas.height;
+    const cw = this.stripLogicalW;
+    const ch = this.stripH;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, cw, ch);
 
     const scale = Math.max(0.75, Math.min(1.18, cw / 1100));

@@ -145,16 +145,16 @@ const BG_FRAGMENT_SHADER = `
 
       if (faceMask > 0.01) {
         // Protect crispness inside eyes/brows
-        float dEyeL = length(p - eyeLIso) / max(0.01, eyeRadius * 0.88);
-        float dEyeR = length(p - eyeRIso) / max(0.01, eyeRadius * 0.88);
+        float dEyeL = length(p - eyeLIso) / max(0.01, eyeRadius * 0.92);
+        float dEyeR = length(p - eyeRIso) / max(0.01, eyeRadius * 0.92);
         float eyeProtect = max(smoothstep(1.0, 0.35, dEyeL), smoothstep(1.0, 0.35, dEyeR));
 
         float skinProb = computeSkinMask(col);
-        float smoothZone = faceMask * (0.35 + 0.65 * skinProb) * (1.0 - eyeProtect * 0.72);
+        float smoothZone = faceMask * (0.35 + 0.65 * skinProb) * (1.0 - eyeProtect * 0.86);
 
-        // 8-tap bilateral edge-preserving skin smoothing + low-radius halation
-        vec2 texel1 = 2.0 / max(vec2(1.0), uVideoSize);
-        vec2 texel2 = 4.4 / max(vec2(1.0), uVideoSize);
+        // Tighter (~40% smaller radius) 8-tap bilateral skin smoothing with sharp edge preservation
+        vec2 texel1 = 1.2 / max(vec2(1.0), uVideoSize);
+        vec2 texel2 = 2.6 / max(vec2(1.0), uVideoSize);
 
         vec3 n1 = texture2D(uVideoTex, clamp(videoUv + vec2(texel1.x, texel1.y), 0.001, 0.999)).rgb;
         vec3 n2 = texture2D(uVideoTex, clamp(videoUv + vec2(-texel1.x, texel1.y), 0.001, 0.999)).rgb;
@@ -166,30 +166,36 @@ const BG_FRAGMENT_SHADER = `
         vec3 f3 = texture2D(uVideoTex, clamp(videoUv + vec2(0.0, texel2.y), 0.001, 0.999)).rgb;
         vec3 f4 = texture2D(uVideoTex, clamp(videoUv - vec2(0.0, texel2.y), 0.001, 0.999)).rgb;
 
-        float w1 = exp(-dot(n1 - col, n1 - col) * 58.0);
-        float w2 = exp(-dot(n2 - col, n2 - col) * 58.0);
-        float w3 = exp(-dot(n3 - col, n3 - col) * 58.0);
-        float w4 = exp(-dot(n4 - col, n4 - col) * 58.0);
-        float w5 = exp(-dot(f1 - col, f1 - col) * 62.0) * 0.72;
-        float w6 = exp(-dot(f2 - col, f2 - col) * 62.0) * 0.72;
-        float w7 = exp(-dot(f3 - col, f3 - col) * 62.0) * 0.72;
-        float w8 = exp(-dot(f4 - col, f4 - col) * 62.0) * 0.72;
+        // Tighter color threshold keeps eyebrows, eyelashes, hair, & lip lines razor-sharp
+        float w1 = exp(-dot(n1 - col, n1 - col) * 115.0);
+        float w2 = exp(-dot(n2 - col, n2 - col) * 115.0);
+        float w3 = exp(-dot(n3 - col, n3 - col) * 115.0);
+        float w4 = exp(-dot(n4 - col, n4 - col) * 115.0);
+        float w5 = exp(-dot(f1 - col, f1 - col) * 125.0) * 0.65;
+        float w6 = exp(-dot(f2 - col, f2 - col) * 125.0) * 0.65;
+        float w7 = exp(-dot(f3 - col, f3 - col) * 125.0) * 0.65;
+        float w8 = exp(-dot(f4 - col, f4 - col) * 125.0) * 0.65;
 
         float wSum = 1.0 + w1 + w2 + w3 + w4 + w5 + w6 + w7 + w8;
         vec3 bilateral = (col + n1 * w1 + n2 * w2 + n3 * w3 + n4 * w4 + f1 * w5 + f2 * w6 + f3 * w7 + f4 * w8) / wSum;
 
-        col = mix(col, bilateral, smoothZone * 0.56);
+        col = mix(col, bilateral, smoothZone * 0.44);
 
         // Radiant rosy-fair midtone lift (+10% soft gamma boost on skin)
         float toneMask = faceMask * (0.3 + 0.7 * skinProb);
         vec3 fairLift = pow(max(col, vec3(0.0)), vec3(0.895)) * vec3(1.022, 0.996, 1.005);
-        col = mix(col, clamp(fairLift, 0.0, 1.0), toneMask * 0.58);
+        col = mix(col, clamp(fairLift, 0.0, 1.0), toneMask * 0.56);
 
-        // Subtle soft-focus halation (~12%) on face highlights (forehead, nose bridge, cheekbones)
+        // Subtle low-radius soft-focus halation on face highlights
         vec3 softGlow = (n1 + n2 + n3 + n4 + f1 + f2 + f3 + f4) * 0.125;
         float luma = dot(col, vec3(0.299, 0.587, 0.114));
-        float hiMask = smoothstep(0.42, 0.88, luma) * toneMask;
-        col = mix(col, clamp(col + softGlow * 0.18, 0.0, 1.0), hiMask * 0.65);
+        float hiMask = smoothstep(0.45, 0.90, luma) * toneMask;
+        col = mix(col, clamp(col + softGlow * 0.11, 0.0, 1.0), hiMask * 0.58);
+
+        // Subtle luminance unsharp-mask (~0.15) after smoothing for crisp HD facial details
+        vec3 closeAvg = (n1 + n2 + n3 + n4) * 0.25;
+        float sharpDelta = clamp(dot(col - closeAvg, vec3(0.299, 0.587, 0.114)), -0.06, 0.06);
+        col = clamp(col + vec3(sharpDelta * 0.15), 0.0, 1.0);
 
         // Subtle eye brightening / clarity lift
         if (eyeProtect > 0.05) {
@@ -247,6 +253,7 @@ export class VideoBeautyPass {
     this.texture = new THREE.VideoTexture(video);
     this.texture.minFilter = THREE.LinearFilter;
     this.texture.magFilter = THREE.LinearFilter;
+    this.texture.generateMipmaps = false;
     this.texture.colorSpace = THREE.SRGBColorSpace;
 
     this.material = new THREE.ShaderMaterial({
