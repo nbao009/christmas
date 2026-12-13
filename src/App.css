@@ -70,6 +70,13 @@
   border-color: rgba(255, 255, 255, 0.14);
 }
 
+.ar-icon-btn.is-crisp {
+  color: #bae6fd;
+  border-color: rgba(125, 211, 252, 0.72);
+  background: rgba(14, 34, 62, 0.62);
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.28);
+}
+
 .ar-icon-btn.is-error {
   border-color: rgba(255, 92, 114, 0.7);
   box-shadow: 0 0 16px rgba(255, 64, 96, 0.35);

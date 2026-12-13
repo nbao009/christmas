@@ -10,6 +10,9 @@ export interface ActiveVideoSession {
 }
 
 const NATIVE_MP4_MIMES = [
+  'video/mp4;codecs=avc1.640033',
+  'video/mp4;codecs=avc1.64002a',
+  'video/mp4;codecs=avc1.4d002a',
   'video/mp4;codecs=avc1.42E01E',
   'video/mp4;codecs=avc1',
   'video/mp4',
@@ -24,7 +27,7 @@ const H264_WEBCODECS_PROFILES = [
   'avc1.42E01E',
 ] as const;
 
-const RECORD_BITRATE = 8_000_000;
+const RECORD_BITRATE = 12_000_000;
 
 function pickNativeMp4Mime(): string | null {
   if (typeof MediaRecorder === 'undefined') return null;
@@ -209,6 +212,10 @@ export async function startMp4CanvasRecording(
       scratchCanvas.width = encW;
       scratchCanvas.height = encH;
       scratchCtx = scratchCanvas.getContext('2d');
+      if (scratchCtx) {
+        scratchCtx.imageSmoothingEnabled = true;
+        scratchCtx.imageSmoothingQuality = 'high';
+      }
     }
 
     let running = true;

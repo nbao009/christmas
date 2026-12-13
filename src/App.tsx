@@ -31,6 +31,39 @@ function revokeItemUrls(item: SessionMediaItem): void {
   }
 }
 
+function waitForVideoMetadata(video: HTMLVideoElement): Promise<void> {
+  if (video.readyState >= 1 && video.videoWidth > 0 && video.videoHeight > 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        settled = true;
+        cleanup();
+        resolve();
+      }
+    };
+    const fallbackTimeout = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        resolve();
+      }
+    }, 3000);
+    const cleanup = () => {
+      window.clearTimeout(fallbackTimeout);
+      video.removeEventListener('loadedmetadata', finish);
+      video.removeEventListener('loadeddata', finish);
+      video.removeEventListener('resize', finish);
+    };
+    video.addEventListener('loadedmetadata', finish);
+    video.addEventListener('loadeddata', finish);
+    video.addEventListener('resize', finish);
+  });
+}
+
 export function App() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -43,6 +76,7 @@ export function App() {
 
   const [cameraState, setCameraState] = useState<CameraState>('initializing');
   const [muted, setMuted] = useState(false);
+  const [crispMode, setCrispMode] = useState(false);
   const [recording, setRecording] = useState(false);
   const [finalizingVideo, setFinalizingVideo] = useState(false);
   const [flashId, setFlashId] = useState(0);
@@ -78,9 +112,9 @@ export function App() {
         try {
           stream = await navigator.mediaDevices.getUserMedia({
             video: {
+              width: { min: 1280, ideal: 1920 },
+              height: { min: 720, ideal: 1080 },
               facingMode: 'user',
-              width: { ideal: 1280 },
-              height: { ideal: 720 },
               frameRate: { ideal: 30, max: 60 },
             },
             audio: false,
@@ -88,14 +122,26 @@ export function App() {
         } catch {
           try {
             stream = await navigator.mediaDevices.getUserMedia({
-              video: { facingMode: 'user' },
+              video: {
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+                facingMode: 'user',
+                frameRate: { ideal: 30, max: 60 },
+              },
               audio: false,
             });
           } catch {
-            stream = await navigator.mediaDevices.getUserMedia({
-              video: true,
-              audio: false,
-            });
+            try {
+              stream = await navigator.mediaDevices.getUserMedia({
+                video: { facingMode: 'user' },
+                audio: false,
+              });
+            } catch {
+              stream = await navigator.mediaDevices.getUserMedia({
+                video: true,
+                audio: false,
+              });
+            }
           }
         }
 
@@ -110,7 +156,12 @@ export function App() {
         const video = videoRef.current;
         if (video) {
           video.srcObject = stream;
+          const metadataPromise = waitForVideoMetadata(video);
           await video.play().catch(() => {});
+          await metadataPromise;
+          if (!isAborted?.() && video.videoWidth > 0 && video.videoHeight > 0) {
+            engineRef.current?.onVideoMetadataReady();
+          }
         }
 
         if (!isAborted?.()) {
@@ -189,6 +240,13 @@ export function App() {
     if (!nextMuted) {
       audioRef.current?.unlock();
     }
+  };
+
+  const handleToggleCrispMode = () => {
+    audioRef.current?.unlock();
+    const nextCrisp = !crispMode;
+    setCrispMode(nextCrisp);
+    engineRef.current?.setCrispMode(nextCrisp);
   };
 
   const handleTakePhoto = async () => {
@@ -310,6 +368,19 @@ export function App() {
       {flashId > 0 && <div key={flashId} className="ar-flash" />}
 
       <div className="ar-controls">
+        <button
+          type="button"
+          className={`ar-icon-btn ${crispMode ? 'is-crisp' : ''}`}
+          onClick={handleToggleCrispMode}
+          aria-label={crispMode ? 'Switch to HD beauty filter' : 'Switch to ultra-crisp HD mode'}
+          aria-pressed={crispMode}
+        >
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+            {!crispMode && <path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z" />}
+          </svg>
+        </button>
+
         <button
           type="button"
           className={`ar-icon-btn ${muted ? 'is-off' : ''}`}

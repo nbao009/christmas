@@ -23,6 +23,7 @@ const BG_FRAGMENT_SHADER = `
   uniform vec2 uVideoSize;
   uniform vec2 uViewSize;
   uniform float uCameraActive;
+  uniform float uCrispMode;
 
   uniform float uFaceDetected;
   uniform vec2 uFaceCenter;
@@ -110,7 +111,7 @@ const BG_FRAGMENT_SHADER = `
     vec2 eyeRIso = vec2(0.0);
     float faceW = 0.16;
 
-    if (uFaceDetected > 0.5) {
+    if (uFaceDetected > 0.5 && uCrispMode < 0.5) {
       faceW = max(0.08, uFaceRadii.x * aspect);
       vec2 centerIso = vec2(uFaceCenter.x * aspect, uFaceCenter.y);
       vec2 jawLIso = vec2(uJawLeft.x * aspect, uJawLeft.y);
@@ -121,40 +122,39 @@ const BG_FRAGMENT_SHADER = `
       eyeLIso = vec2(uEyeLeft.x * aspect, uEyeLeft.y);
       eyeRIso = vec2(uEyeRight.x * aspect, uEyeRight.y);
 
-      // Refined V-line jawline & lower-cheek slimming (~6.5-7.5%)
-      p = liquifyPull(p, jawLIso, centerIso, faceW * 0.44, 0.074);
-      p = liquifyPull(p, jawRIso, centerIso, faceW * 0.44, 0.074);
-      p = liquifyPull(p, cheekLIso, centerIso, faceW * 0.38, 0.056);
-      p = liquifyPull(p, cheekRIso, centerIso, faceW * 0.38, 0.056);
-      p = liquifyPull(p, chinIso, centerIso, faceW * 0.30, 0.038);
+      // Refined V-line jawline & lower-cheek slimming (~6-7%)
+      p = liquifyPull(p, jawLIso, centerIso, faceW * 0.44, 0.068);
+      p = liquifyPull(p, jawRIso, centerIso, faceW * 0.44, 0.068);
+      p = liquifyPull(p, cheekLIso, centerIso, faceW * 0.38, 0.052);
+      p = liquifyPull(p, cheekRIso, centerIso, faceW * 0.38, 0.052);
+      p = liquifyPull(p, chinIso, centerIso, faceW * 0.30, 0.036);
 
       // Subtle ~3.5% eye enlarging around both eyes
       eyeRadius = faceW * 0.145;
-      p = eyeEnlarge(p, eyeLIso, eyeRadius, 0.036);
-      p = eyeEnlarge(p, eyeRIso, eyeRadius, 0.036);
+      p = eyeEnlarge(p, eyeLIso, eyeRadius, 0.035);
+      p = eyeEnlarge(p, eyeRIso, eyeRadius, 0.035);
     }
 
     vec2 warpedScreenUv = vec2(p.x / aspect, p.y);
-    vec2 videoUv = screenToVideoUv(warpedScreenUv);
-    vec3 col = texture2D(uVideoTex, clamp(videoUv, 0.001, 0.999)).rgb;
+    vec2 videoUv = clamp(screenToVideoUv(warpedScreenUv), 0.001, 0.999);
+    vec3 col = texture2D(uVideoTex, videoUv).rgb;
 
-    if (uFaceDetected > 0.5) {
+    if (uFaceDetected > 0.5 && uCrispMode < 0.5) {
       vec2 delta = (warpedScreenUv - uFaceCenter) / max(vec2(0.05), uFaceRadii);
       float ovalDist = length(delta);
       float faceMask = smoothstep(0.98, 0.42, ovalDist);
 
       if (faceMask > 0.01) {
         // Protect crispness inside eyes/brows
-        float dEyeL = length(p - eyeLIso) / max(0.01, eyeRadius * 0.92);
-        float dEyeR = length(p - eyeRIso) / max(0.01, eyeRadius * 0.92);
+        float dEyeL = length(p - eyeLIso) / max(0.01, eyeRadius * 0.96);
+        float dEyeR = length(p - eyeRIso) / max(0.01, eyeRadius * 0.96);
         float eyeProtect = max(smoothstep(1.0, 0.35, dEyeL), smoothstep(1.0, 0.35, dEyeR));
 
         float skinProb = computeSkinMask(col);
-        float smoothZone = faceMask * (0.35 + 0.65 * skinProb) * (1.0 - eyeProtect * 0.86);
 
-        // Tighter (~40% smaller radius) 8-tap bilateral skin smoothing with sharp edge preservation
-        vec2 texel1 = 1.2 / max(vec2(1.0), uVideoSize);
-        vec2 texel2 = 2.6 / max(vec2(1.0), uVideoSize);
+        // Tight 1.0-1.35px bilateral skin kernel: zero multi-pixel smear
+        vec2 texel1 = 0.75 / max(vec2(1.0), uVideoSize);
+        vec2 texel2 = 1.35 / max(vec2(1.0), uVideoSize);
 
         vec3 n1 = texture2D(uVideoTex, clamp(videoUv + vec2(texel1.x, texel1.y), 0.001, 0.999)).rgb;
         vec3 n2 = texture2D(uVideoTex, clamp(videoUv + vec2(-texel1.x, texel1.y), 0.001, 0.999)).rgb;
@@ -166,40 +166,38 @@ const BG_FRAGMENT_SHADER = `
         vec3 f3 = texture2D(uVideoTex, clamp(videoUv + vec2(0.0, texel2.y), 0.001, 0.999)).rgb;
         vec3 f4 = texture2D(uVideoTex, clamp(videoUv - vec2(0.0, texel2.y), 0.001, 0.999)).rgb;
 
-        // Tighter color threshold keeps eyebrows, eyelashes, hair, & lip lines razor-sharp
-        float w1 = exp(-dot(n1 - col, n1 - col) * 115.0);
-        float w2 = exp(-dot(n2 - col, n2 - col) * 115.0);
-        float w3 = exp(-dot(n3 - col, n3 - col) * 115.0);
-        float w4 = exp(-dot(n4 - col, n4 - col) * 115.0);
-        float w5 = exp(-dot(f1 - col, f1 - col) * 125.0) * 0.65;
-        float w6 = exp(-dot(f2 - col, f2 - col) * 125.0) * 0.65;
-        float w7 = exp(-dot(f3 - col, f3 - col) * 125.0) * 0.65;
-        float w8 = exp(-dot(f4 - col, f4 - col) * 125.0) * 0.65;
+        // Preserve high-frequency hair, brow, lash, lip, and contour details
+        float edgeL1 = length(n1 - n4) + length(n2 - n3);
+        float detailKeep = exp(-edgeL1 * 28.0);
+        float skinOnly = smoothstep(0.18, 0.75, skinProb);
+        float smoothZone = faceMask * skinOnly * (1.0 - eyeProtect * 0.94) * detailKeep;
+
+        float w1 = exp(-dot(n1 - col, n1 - col) * 165.0);
+        float w2 = exp(-dot(n2 - col, n2 - col) * 165.0);
+        float w3 = exp(-dot(n3 - col, n3 - col) * 165.0);
+        float w4 = exp(-dot(n4 - col, n4 - col) * 165.0);
+        float w5 = exp(-dot(f1 - col, f1 - col) * 185.0) * 0.55;
+        float w6 = exp(-dot(f2 - col, f2 - col) * 185.0) * 0.55;
+        float w7 = exp(-dot(f3 - col, f3 - col) * 185.0) * 0.55;
+        float w8 = exp(-dot(f4 - col, f4 - col) * 185.0) * 0.55;
 
         float wSum = 1.0 + w1 + w2 + w3 + w4 + w5 + w6 + w7 + w8;
         vec3 bilateral = (col + n1 * w1 + n2 * w2 + n3 * w3 + n4 * w4 + f1 * w5 + f2 * w6 + f3 * w7 + f4 * w8) / wSum;
 
-        col = mix(col, bilateral, smoothZone * 0.44);
+        col = mix(col, bilateral, smoothZone * 0.36);
 
-        // Radiant rosy-fair midtone lift (+10% soft gamma boost on skin)
-        float toneMask = faceMask * (0.3 + 0.7 * skinProb);
-        vec3 fairLift = pow(max(col, vec3(0.0)), vec3(0.895)) * vec3(1.022, 0.996, 1.005);
-        col = mix(col, clamp(fairLift, 0.0, 1.0), toneMask * 0.56);
+        // Radiant rosy-fair midtone lift + pixel-crisp dewy highlight polish (no neighbor blur)
+        float toneMask = faceMask * (0.2 + 0.8 * skinProb);
+        vec3 fairLift = pow(max(col, vec3(0.0)), vec3(0.90)) * vec3(1.022, 0.996, 1.005);
+        col = mix(col, clamp(fairLift, 0.0, 1.0), toneMask * 0.52);
 
-        // Subtle low-radius soft-focus halation on face highlights
-        vec3 softGlow = (n1 + n2 + n3 + n4 + f1 + f2 + f3 + f4) * 0.125;
         float luma = dot(col, vec3(0.299, 0.587, 0.114));
-        float hiMask = smoothstep(0.45, 0.90, luma) * toneMask;
-        col = mix(col, clamp(col + softGlow * 0.11, 0.0, 1.0), hiMask * 0.58);
-
-        // Subtle luminance unsharp-mask (~0.15) after smoothing for crisp HD facial details
-        vec3 closeAvg = (n1 + n2 + n3 + n4) * 0.25;
-        float sharpDelta = clamp(dot(col - closeAvg, vec3(0.299, 0.587, 0.114)), -0.06, 0.06);
-        col = clamp(col + vec3(sharpDelta * 0.15), 0.0, 1.0);
+        float hiMask = smoothstep(0.45, 0.92, luma) * toneMask;
+        col = clamp(col + vec3(0.015, 0.011, 0.013) * hiMask, 0.0, 1.0);
 
         // Subtle eye brightening / clarity lift
         if (eyeProtect > 0.05) {
-          vec3 brightEye = clamp(col * 1.07 + vec3(0.015), 0.0, 1.0);
+          vec3 brightEye = clamp(col * 1.07 + vec3(0.014), 0.0, 1.0);
           col = mix(col, brightEye, eyeProtect * 0.42);
         }
 
@@ -217,9 +215,21 @@ const BG_FRAGMENT_SHADER = `
 
         vec3 peachBlush = vec3(0.98, 0.54, 0.52);
         vec3 blushed = mix(col * peachBlush * 1.15, softLight(col, peachBlush), 0.68);
-        col = mix(col, clamp(blushed, 0.0, 1.0), clamp(blushMask, 0.0, 1.0) * 0.15);
+        col = mix(col, clamp(blushed, 0.0, 1.0), clamp(blushMask, 0.0, 1.0) * 0.14);
       }
     }
+
+    // Crisp 1px axial luminance unsharp-mask across video so hair, eyes, and contours stay HD
+    vec2 sharpStep = 1.0 / max(vec2(1.0), uVideoSize);
+    vec3 sL = texture2D(uVideoTex, clamp(videoUv - vec2(sharpStep.x, 0.0), 0.001, 0.999)).rgb;
+    vec3 sR = texture2D(uVideoTex, clamp(videoUv + vec2(sharpStep.x, 0.0), 0.001, 0.999)).rgb;
+    vec3 sU = texture2D(uVideoTex, clamp(videoUv + vec2(0.0, sharpStep.y), 0.001, 0.999)).rgb;
+    vec3 sD = texture2D(uVideoTex, clamp(videoUv - vec2(0.0, sharpStep.y), 0.001, 0.999)).rgb;
+    vec3 rawCenter = texture2D(uVideoTex, videoUv).rgb;
+    vec3 crossAvg = (sL + sR + sU + sD) * 0.25;
+    float sharpStrength = mix(0.18, 0.24, step(0.5, uCrispMode));
+    float sharpDelta = clamp(dot(rawCenter - crossAvg, vec3(0.299, 0.587, 0.114)), -0.075, 0.075);
+    col = clamp(col + vec3(sharpDelta * sharpStrength), 0.0, 1.0);
 
     // Warm golden-amber cinematic holiday color grade + soft festive radial vignette
     vec3 warmShadows = col * vec3(1.02, 0.98, 0.91);
@@ -239,22 +249,45 @@ const BG_FRAGMENT_SHADER = `
   }
 `;
 
+function applyLinearTextureParams(
+  renderer: THREE.WebGLRenderer,
+  tex: THREE.Texture
+): void {
+  renderer.initTexture(tex);
+  const gl = renderer.getContext();
+  const props = renderer.properties.get(tex) as { __webglTexture?: WebGLTexture };
+  if (props?.__webglTexture) {
+    gl.bindTexture(gl.TEXTURE_2D, props.__webglTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+}
+
 export class VideoBeautyPass {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.OrthographicCamera;
   private readonly material: THREE.ShaderMaterial;
   private readonly mesh: THREE.Mesh;
-  private readonly texture: THREE.VideoTexture;
+  private readonly placeholderTex: THREE.DataTexture;
+  private videoTex: THREE.VideoTexture | null = null;
 
-  constructor(video: HTMLVideoElement) {
+  constructor(_video: HTMLVideoElement) {
     this.scene = new THREE.Scene();
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
-    this.texture = new THREE.VideoTexture(video);
-    this.texture.minFilter = THREE.LinearFilter;
-    this.texture.magFilter = THREE.LinearFilter;
-    this.texture.generateMipmaps = false;
-    this.texture.colorSpace = THREE.SRGBColorSpace;
+    this.placeholderTex = new THREE.DataTexture(
+      new Uint8Array([0, 0, 0, 255]),
+      1,
+      1,
+      THREE.RGBAFormat
+    );
+    this.placeholderTex.minFilter = THREE.LinearFilter;
+    this.placeholderTex.magFilter = THREE.LinearFilter;
+    this.placeholderTex.generateMipmaps = false;
+    this.placeholderTex.needsUpdate = true;
 
     this.material = new THREE.ShaderMaterial({
       vertexShader: BG_VERTEX_SHADER,
@@ -262,10 +295,11 @@ export class VideoBeautyPass {
       depthTest: false,
       depthWrite: false,
       uniforms: {
-        uVideoTex: { value: this.texture },
-        uVideoSize: { value: new THREE.Vector2(1280, 720) },
+        uVideoTex: { value: this.placeholderTex },
+        uVideoSize: { value: new THREE.Vector2(1920, 1080) },
         uViewSize: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) },
         uCameraActive: { value: 0 },
+        uCrispMode: { value: 0 },
         uFaceDetected: { value: 0 },
         uFaceCenter: { value: new THREE.Vector2(0.5, 0.5) },
         uJawLeft: { value: new THREE.Vector2(0.42, 0.58) },
@@ -287,6 +321,27 @@ export class VideoBeautyPass {
     this.scene.add(this.mesh);
   }
 
+  onVideoMetadataReady(video: HTMLVideoElement, renderer: THREE.WebGLRenderer): void {
+    if (video.videoWidth <= 0 || video.videoHeight <= 0) return;
+
+    this.videoTex?.dispose();
+    const tex = new THREE.VideoTexture(video);
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+
+    this.videoTex = tex;
+    this.material.uniforms.uVideoTex.value = tex;
+    this.material.uniforms.uVideoSize.value.set(video.videoWidth, video.videoHeight);
+    applyLinearTextureParams(renderer, tex);
+  }
+
+  setCrispMode(crisp: boolean): void {
+    this.material.uniforms.uCrispMode.value = crisp ? 1 : 0;
+  }
+
   update(
     video: HTMLVideoElement,
     viewW: number,
@@ -296,8 +351,13 @@ export class VideoBeautyPass {
   ): void {
     const u = this.material.uniforms;
     u.uViewSize.value.set(viewW, viewH);
-    u.uCameraActive.value =
-      cameraActive && video.readyState >= 2 && video.videoWidth > 0 ? 1 : 0;
+    const hasVideoFrame =
+      cameraActive &&
+      this.videoTex !== null &&
+      video.readyState >= 2 &&
+      video.videoWidth > 0 &&
+      video.videoHeight > 0;
+    u.uCameraActive.value = hasVideoFrame ? 1 : 0;
 
     if (video.videoWidth > 0 && video.videoHeight > 0) {
       u.uVideoSize.value.set(video.videoWidth, video.videoHeight);
@@ -328,6 +388,7 @@ export class VideoBeautyPass {
   dispose(): void {
     this.mesh.geometry.dispose();
     this.material.dispose();
-    this.texture.dispose();
+    this.videoTex?.dispose();
+    this.placeholderTex.dispose();
   }
 }

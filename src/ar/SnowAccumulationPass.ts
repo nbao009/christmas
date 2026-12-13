@@ -348,6 +348,7 @@ export class SnowAccumulationPass {
     this.stripTex = new THREE.CanvasTexture(this.stripCanvas);
     this.stripTex.minFilter = THREE.LinearFilter;
     this.stripTex.magFilter = THREE.LinearFilter;
+    this.stripTex.generateMipmaps = false;
     this.stripTex.colorSpace = THREE.SRGBColorSpace;
 
     this.stripScene = new THREE.Scene();
@@ -382,9 +383,10 @@ export class SnowAccumulationPass {
     this.snowMat.uniforms.uPixelRatio.value = this.dpr;
 
     this.stripH = Math.round(Math.min(245, Math.max(185, this.viewH * 0.30)));
-    this.stripLogicalW = Math.min(1280, Math.max(640, Math.round(this.viewW)));
+    this.stripLogicalW = Math.max(1, Math.round(this.viewW));
     this.stripCanvas.width = Math.round(this.stripLogicalW * this.dpr);
     this.stripCanvas.height = Math.round(this.stripH * this.dpr);
+    this.stripTex.needsUpdate = true;
 
     const ratio = this.stripH / this.viewH;
     this.stripMesh.scale.set(1, 2 * ratio, 1);
@@ -541,6 +543,8 @@ export class SnowAccumulationPass {
     const cw = this.stripLogicalW;
     const ch = this.stripH;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.clearRect(0, 0, cw, ch);
 
     const scale = Math.max(0.75, Math.min(1.18, cw / 1100));

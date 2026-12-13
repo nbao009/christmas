@@ -103,6 +103,8 @@ function createCoreHaloSpriteTexture(): THREE.CanvasTexture {
   c.height = size;
   const ctx = c.getContext('2d');
   if (ctx) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     const half = size * 0.5;
     const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
     grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.95)');
@@ -115,6 +117,7 @@ function createCoreHaloSpriteTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(c);
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
   tex.needsUpdate = true;
   return tex;
 }
@@ -419,9 +422,27 @@ export class ParticleAREngine {
     this.worldH = 2 * Math.tan(THREE.MathUtils.degToRad(45) * 0.5) * this.camZ;
     this.worldW = this.worldH * aspect;
 
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.renderer.setPixelRatio(this.dpr);
-    this.renderer.setSize(this.viewW, this.viewH, false);
+    const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
+    let renderScale = rawDpr;
+    const vw = this.video.videoWidth;
+    const vh = this.video.videoHeight;
+    if (vw > 0 && vh > 0) {
+      const sameOrientation = (this.viewW >= this.viewH) === (vw >= vh);
+      const neededForNative = sameOrientation
+        ? Math.max(vw / this.viewW, vh / this.viewH)
+        : Math.min(vw / this.viewW, vh / this.viewH);
+      const maxSafeScale = Math.sqrt((2560 * 1440) / (this.viewW * this.viewH));
+      renderScale = Math.max(
+        rawDpr,
+        Math.min(neededForNative, Math.max(rawDpr, maxSafeScale))
+      );
+    }
+
+    this.dpr = renderScale;
+    const targetW = Math.max(2, Math.round(this.viewW * this.dpr) & ~1);
+    const targetH = Math.max(2, Math.round(this.viewH * this.dpr) & ~1);
+    this.renderer.setPixelRatio(1);
+    this.renderer.setSize(targetW, targetH, false);
     if (this.material) {
       this.material.uniforms.uPixelRatio.value = this.dpr;
     }
@@ -547,6 +568,18 @@ export class ParticleAREngine {
     } catch (err) {
       console.error('Failed to initialize MediaPipe models:', err);
     }
+  }
+
+  onVideoMetadataReady(): void {
+    if (this.disposed) return;
+    this.updateViewportMetrics();
+    this.envPass.resize(this.viewW, this.viewH);
+    this.snowPass.resize(this.viewW, this.viewH, this.dpr);
+    this.beautyPass.onVideoMetadataReady(this.video, this.renderer);
+  }
+
+  setCrispMode(crisp: boolean): void {
+    this.beautyPass.setCrispMode(crisp);
   }
 
   setCameraActive(active: boolean): void {
