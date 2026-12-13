@@ -124,13 +124,18 @@ export function App() {
     const audio = new FestiveAudio();
     audioRef.current = audio;
 
-    const engine = new ParticleAREngine(video, canvas, audio);
-    engineRef.current = engine;
-    engine.start();
+    let engine: ParticleAREngine | null = null;
+    try {
+      engine = new ParticleAREngine(video, canvas, audio);
+      engineRef.current = engine;
+      engine.start();
 
-    engine.initModels().catch((err) => {
-      console.error('Model loading error:', err);
-    });
+      engine.initModels().catch((err) => {
+        console.error('Model loading error:', err);
+      });
+    } catch (err) {
+      console.error('Engine initialization error:', err);
+    }
 
     void startCamera(() => aborted);
 
@@ -144,7 +149,7 @@ export function App() {
       }
       sessionItemsRef.current.forEach(revokeItemUrls);
       stopStream();
-      engine.dispose();
+      engine?.dispose();
       engineRef.current = null;
       audio.dispose();
       audioRef.current = null;

@@ -475,39 +475,67 @@ export class ParticleAREngine {
   async initModels(): Promise<void> {
     if (this.modelsReady || this.disposed) return;
 
-    const vision = await FilesetResolver.forVisionTasks('./wasm');
+    const cdnWasm =
+      'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.4.0/wasm';
+    const localWasm = `${import.meta.env.BASE_URL}wasm`;
 
-    const createHand = async (delegate: 'GPU' | 'CPU') =>
-      HandLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: './models/hand_landmarker.task',
-          delegate,
-        },
-        runningMode: 'VIDEO',
-        numHands: 2,
-        minHandDetectionConfidence: 0.52,
-        minHandPresenceConfidence: 0.52,
-        minTrackingConfidence: 0.52,
-      });
+    const cdnHandModel =
+      'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+    const localHandModel = `${import.meta.env.BASE_URL}models/hand_landmarker.task`;
 
-    const createFace = async (delegate: 'GPU' | 'CPU') =>
-      FaceLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: './models/face_landmarker.task',
-          delegate,
-        },
-        runningMode: 'VIDEO',
-        numFaces: 1,
-        minFaceDetectionConfidence: 0.5,
-        minFacePresenceConfidence: 0.5,
-        minTrackingConfidence: 0.5,
-      });
+    const cdnFaceModel =
+      'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+    const localFaceModel = `${import.meta.env.BASE_URL}models/face_landmarker.task`;
 
-    try {
-      const [hand, face] = await Promise.all([
+    const loadSuite = async (
+      wasmRoot: string,
+      handPath: string,
+      facePath: string
+    ) => {
+      const vision = await FilesetResolver.forVisionTasks(wasmRoot);
+
+      const createHand = async (delegate: 'GPU' | 'CPU') =>
+        HandLandmarker.createFromOptions(vision, {
+          baseOptions: {
+            modelAssetPath: handPath,
+            delegate,
+          },
+          runningMode: 'VIDEO',
+          numHands: 2,
+          minHandDetectionConfidence: 0.52,
+          minHandPresenceConfidence: 0.52,
+          minTrackingConfidence: 0.52,
+        });
+
+      const createFace = async (delegate: 'GPU' | 'CPU') =>
+        FaceLandmarker.createFromOptions(vision, {
+          baseOptions: {
+            modelAssetPath: facePath,
+            delegate,
+          },
+          runningMode: 'VIDEO',
+          numFaces: 1,
+          minFaceDetectionConfidence: 0.5,
+          minFacePresenceConfidence: 0.5,
+          minTrackingConfidence: 0.5,
+        });
+
+      return Promise.all([
         createHand('GPU').catch(() => createHand('CPU')),
         createFace('GPU').catch(() => createFace('CPU')),
       ]);
+    };
+
+    try {
+      let hand: HandLandmarker;
+      let face: FaceLandmarker;
+
+      try {
+        [hand, face] = await loadSuite(cdnWasm, cdnHandModel, cdnFaceModel);
+      } catch {
+        [hand, face] = await loadSuite(localWasm, localHandModel, localFaceModel);
+      }
+
       if (this.disposed) {
         hand.close();
         face.close();
@@ -518,7 +546,6 @@ export class ParticleAREngine {
       this.modelsReady = true;
     } catch (err) {
       console.error('Failed to initialize MediaPipe models:', err);
-      throw err;
     }
   }
 
@@ -610,8 +637,14 @@ export class ParticleAREngine {
     if (videoTime === this.lastVideoTime) return;
     this.lastVideoTime = videoTime;
 
-    const handResult = this.handLandmarker.detectForVideo(this.video, nowMs);
-    const faceResult = this.faceLandmarker.detectForVideo(this.video, nowMs);
+    let handResult: ReturnType<HandLandmarker['detectForVideo']>;
+    let faceResult: ReturnType<FaceLandmarker['detectForVideo']>;
+    try {
+      handResult = this.handLandmarker.detectForVideo(this.video, nowMs);
+      faceResult = this.faceLandmarker.detectForVideo(this.video, nowMs);
+    } catch {
+      return;
+    }
 
     this.updateFaceAnchor(faceResult.faceLandmarks?.[0], dt);
     this.swipeField.update(
